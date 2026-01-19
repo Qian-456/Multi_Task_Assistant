@@ -1,0 +1,37 @@
+# ============================================================
+# LangChain 多任务问答助手 - Python 依赖
+# ============================================================
+
+# ==================== Core Dependencies ====================
+# LangChain 核心库
+langchain==1.0.3
+langchain-openai==1.0.2
+langchain-core==1.0.3
+
+# 配置管理与验证
+pydantic==2.12.4
+pydantic-settings==2.11.0
+python-dotenv==1.2.1
+
+# 异步 HTTP 客户端
+aiohttp==3.10.5
+
+# 数据处理
+pandas==2.2.3
+openpyxl==3.1.5
+
+# 日志系统
+loguru==0.7.3
+
+# ==================== Development Tools (Optional) ====================
+# 代码格式化与检查
+ruff>=0.8.0
+
+# 类型检查
+mypy==1.11.2
+
+# ==================== Testing (Optional) ====================
+# 测试框架
+pytest==7.4.4
+pytest-asyncio>=0.24.0
+pytest-cov>=5.0.0
