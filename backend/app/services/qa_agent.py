@@ -19,8 +19,8 @@ from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 from langchain_core.runnables import RunnablePassthrough, RunnableLambda
 from langchain_openai import ChatOpenAI
 
-from app.core.config import get_settings
-from app.core.logger import get_cli_logger
+from app.core.config import settings
+from app.core.logger import app_logger, log_tool_execution
 from app.prompts.templates import (
     get_system_prompt,
     get_general_chat_prompt,
@@ -47,50 +47,6 @@ class ConversationHistory:
         self._history.clear()
 
 
-# ==================== 工具调用日志 ====================
-
-class ToolCallLogger:
-    """记录工具调用事件."""
-
-    def __init__(self) -> None:
-        self._events: list[dict] = []
-
-    def log(self, tool_name: str, tool_input: dict, result: str, duration_ms: float, error: str | None = None) -> None:
-        self._events.append({
-            "tool": tool_name,
-            "display_name": TOOL_NAMES.get(tool_name, tool_name),
-            "input": tool_input,
-            "result": result,
-            "error": error,
-            "duration_ms": duration_ms,
-            "timestamp": datetime.now().isoformat(),
-        })
-
-    def get_summary(self) -> str:
-        if not self._events:
-            return ""
-        lines = ["\n工具调用记录："]
-        for e in self._events:
-            status = "成功" if not e["error"] else f"失败: {e['error']}"
-            lines.append(f"  - {e['display_name']}: {status} ({e['duration_ms']:.2f}ms)")
-        return "\n".join(lines)
-
-    def get_tool_calls_display(self) -> str:
-        """获取工具调用的详细显示信息."""
-        if not self._events:
-            return ""
-        lines = ["\n调用工具："]
-        for e in self._events:
-            status = "成功" if not e["error"] else f"失败"
-            # 显示工具名称和关键参数
-            input_str = ", ".join(f"{k}={v}" for k, v in e["input"].items() if k not in ["key"])
-            lines.append(f"  📌 {e['display_name']}: {input_str} - {status}")
-        return "\n".join(lines)
-
-    def clear(self) -> None:
-        self._events.clear()
-
-
 # ==================== QA Agent ====================
 
 class QAAgent:
@@ -102,14 +58,14 @@ class QAAgent:
     3. 流式输出响应
     """
 
-    def __init__(self, settings=None) -> None:
-        self.settings = settings or get_settings()
+    def __init__(self) -> None:
+        self.settings = settings
         self._llm = self._create_llm()
         self._tools = AVAILABLE_TOOLS
         self._tools_map = {t.name: t for t in self._tools}
         self._history = ConversationHistory(max_rounds=self.settings.app.max_history_rounds)
-        self._tool_logger = ToolCallLogger()
-        self._logger = get_cli_logger()
+        self._current_tool_calls = []
+        self._logger = app_logger
 
         # 创建带工具绑定的 LLM
         self._llm_with_tools = self._llm.bind_tools(self._tools)
@@ -162,13 +118,41 @@ class QAAgent:
                 result = tool.invoke(tool_input_with_time)
 
             duration = (time.time() - start) * 1000
-            self._tool_logger.log(tool_name, tool_input, str(result), duration)
+            log_tool_execution(tool_name, tool_input, str(result), duration)
+            self._current_tool_calls.append({
+                "tool": tool_name,
+                "input": tool_input,
+                "output": str(result),
+                "duration": duration,
+                "error": None
+            })
             return str(result)
 
         except Exception as err:
             duration = (time.time() - start) * 1000
-            self._tool_logger.log(tool_name, tool_input, "", duration, error=str(err))
+            log_tool_execution(tool_name, tool_input, None, duration, error=str(err))
+            self._current_tool_calls.append({
+                "tool": tool_name,
+                "input": tool_input,
+                "output": None,
+                "duration": duration,
+                "error": str(err)
+            })
             raise RuntimeError(f"工具执行失败: {err}") from err
+
+    def get_tool_history(self, clear: bool = False) -> list[dict]:
+        """获取当前会话的工具调用历史.
+
+        Args:
+            clear: 获取后是否清空历史
+
+        Returns:
+            工具调用列表
+        """
+        history = list(self._current_tool_calls)
+        if clear:
+            self._current_tool_calls.clear()
+        return history
 
     def _is_valid_response(self, content: str) -> bool:
         """检查响应内容是否有效.
@@ -240,13 +224,13 @@ class QAAgent:
             return
 
         # 每次对话开始时清空工具调用统计
-        self._tool_logger.clear()
+        self._current_tool_calls.clear()
 
         # 添加当前时间到查询上下文中
         query_with_time = query + self._get_current_time_context()
 
         # 记录用户查询
-        self._logger.log_user_query(query)
+        self._logger.info(f"用户查询: {query}")
 
         # 添加用户消息
         self._history.add(HumanMessage(content=query))
@@ -273,7 +257,7 @@ class QAAgent:
                     tool_count = len(response.tool_calls)
 
                     # 记录工具调用开始
-                    self._logger.status_tool_call_start(tool_display_names)
+                    self._logger.info(f"开始调用工具: {', '.join(tool_display_names)}")
 
                     yield f"🔧 模型决定调用以下工具: {', '.join(tool_display_names)}\n\n"
 
@@ -311,7 +295,7 @@ class QAAgent:
 
                     # 统计成功/失败数量并记录
                     success_count = sum(1 for _, _, _, err in results if err is None)
-                    self._logger.status_tool_call_end(success_count, tool_count)
+                    self._logger.info(f"工具调用完成: {success_count}/{tool_count} 成功")
 
                     # 显示执行结果并添加到历史
                     for call_id, result, yield_output, error in results:
@@ -334,7 +318,8 @@ class QAAgent:
                     # 验证响应内容
                     if self._is_valid_response(full_response):
                         # 记录系统响应
-                        self._logger.log_system_response(full_response)
+                        self._logger.debug(f"响应生成成功，长度: {len(full_response)}")
+              
                         # 添加有效的助手回答到历史
                         self._history.add(AIMessage(content=full_response))
                         return  # 成功，退出重试循环
@@ -352,7 +337,8 @@ class QAAgent:
                             # 重试次数用尽，记录错误并返回默认消息
                             self._logger.error(
                                 f"响应生成失败，已重试 {max_retries} 次。"
-                                f"用户问题: {query[:100]}{'...' if len(query) > 100 else ''}"
+                                f"用户问题: {query[:100]}{'...' if len(query) > 100 else ''}."
+                                f" 无效响应: {full_response[:200]}{'...' if len(full_response) > 200 else ''}"
                             )
                             self._history.add(AIMessage(content="用户问题过于复杂无法回答"))
                             yield "\n抱歉，我遇到了一些问题，请换个方式提问。"
@@ -374,7 +360,7 @@ class QAAgent:
                     # 验证响应内容
                     if self._is_valid_response(full_response):
                         # 记录系统响应
-                        self._logger.log_system_response(full_response)
+                        self._logger.debug(f"通用响应生成成功，长度: {len(full_response)}")
                         # 添加有效的助手回答到历史
                         self._history.add(AIMessage(content=full_response))
                         return  # 成功，退出重试循环
@@ -407,11 +393,9 @@ class QAAgent:
     def clear_session(self) -> None:
         """清除会话历史."""
         self._history.clear()
-        self._tool_logger.clear()
+        self._current_tool_calls.clear()
 
-    def get_tool_history(self) -> str:
-        """获取工具调用历史摘要."""
-        return self._tool_logger.get_summary()
+
 
 
 # ==================== 测试代码 ====================

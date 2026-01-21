@@ -11,7 +11,7 @@ from typing import Literal
 import aiohttp
 
 from app.core.city_code import get_city_manager
-from app.core.config import get_settings
+from app.core.config import settings
 
 
 # ==================== Helper Functions ====================
@@ -29,7 +29,6 @@ async def _fetch_amap_weather(
     Returns:
         API 响应 JSON 数据
     """
-    settings = get_settings()
 
     # 构建请求 URL
     base_url = settings.service.weather_base_url.rstrip("/")
@@ -82,7 +81,6 @@ async def _fetch_tavily_news(
         "response_time": 1.37
     }
     """
-    settings = get_settings()
 
     # Tavily API 端点
     url = "https://api.tavily.com/search"

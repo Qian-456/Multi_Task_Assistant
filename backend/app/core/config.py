@@ -224,7 +224,7 @@ class Settings:
     提供所有应用设置的单一入口点，按逻辑部分组织以提高可维护性.
 
     Example:
-        >>> settings = get_settings()
+        >>> from app.core.config import settings
         >>> print(settings.llm.model)
         'deepseek-chat'
         >>> print(settings.service.weather_api_key)
@@ -306,27 +306,21 @@ class Settings:
         _ = self.app.max_history_rounds
 
 
-@lru_cache
-def get_settings() -> Settings:
-    """获取缓存的设置实例.
+settings = Settings()
+"""全局设置实例.
 
-    此函数被缓存以避免重复实例化和多次读取环境变量.
+此实例在模块加载时创建，提供对所有应用配置的单点访问。
 
-    Returns:
-        Settings: 已验证的设置实例
-
-    Example:
-        >>> settings = get_settings()
-        >>> settings.llm.model
-        'deepseek-chat'
-    """
-    return Settings()
+Example:
+    >>> from app.core.config import settings
+    >>> print(settings.llm.model)
+    'deepseek-chat'
+"""
 
 
 # 调试用：验证设置可以正确加载
 if __name__ == "__main__":
     try:
-        settings = get_settings()
         settings.validate()
         settings.log_startup()
         print("\n[✓] 设置验证：通过")

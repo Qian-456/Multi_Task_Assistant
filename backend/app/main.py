@@ -17,8 +17,8 @@ import sys
 import loguru
 
 # 注意：UTF-8 编码已在 logger.py 中自动设置
-from app.core.config import get_settings
-from app.core.logger import get_cli_logger
+from app.core.config import settings
+from app.core.logger import app_logger, log_conversation
 from app.services.qa_agent import QAAgent
 from app.tools.tools import AVAILABLE_TOOLS
 
@@ -30,13 +30,18 @@ class CLI:
         """初始化 CLI."""
         self._agent = QAAgent()
         self._running = True
-        self._logger = get_cli_logger()
+        self._logger = app_logger
 
     def _print_banner(self) -> None:
         """打印欢迎横幅."""
         print("=" * 60)
         print(" LangChain 多任务问答助手")
         print("=" * 60)
+        print("我可以帮您解决以下问题：")
+        print(" 1. 天气查询 (例如: '今天北京天气如何？')")
+        print(" 2. 新闻搜索 (例如: '最近有什么科技新闻？')")
+        print(" 3. 闲聊对话 (例如: '你好，讲个笑话吧')")
+        print("-" * 60)
         print("命令: /help /clear /history /tools /quit")
         print("=" * 60)
         self._logger.info("应用启动")
@@ -73,7 +78,7 @@ class CLI:
             prefix = "用户" if isinstance(msg, HumanMessage) else "助手"
             content = msg.content[:100] + "..." if len(msg.content) > 100 else msg.content
             print(f"  [{idx}] {prefix}: {content}")
-        self._logger.debug(f"显示对话历史，共 {len(history)} 条")
+        self._logger.debug(f"显示对话历史，共 {len(history)} 条消息，{len(history) // 2} 轮对话")
 
     async def _process_query(self, query: str) -> None:
         """处理用户查询.
@@ -81,11 +86,11 @@ class CLI:
         Args:
             query: 用户查询文本
         """
-        self._logger.log_user_query(query)
+        self._logger.info(f"接收到用户查询: {query}")
         print("\n 助手: ", end="", flush=True)
 
         try:
-            self._logger.status_thinking()
+            self._logger.info("助手正在思考...")
 
             response_parts = []
             async for chunk in self._agent.chat(query):
@@ -93,13 +98,16 @@ class CLI:
                 response_parts.append(chunk)
 
             print()
-
-            # 记录完整响应
             full_response = "".join(response_parts)
-            if len(full_response) > 200:
-                self._logger.log_system_response(full_response[:200] + "...")
-            else:
-                self._logger.log_system_response(full_response)
+
+            # 记录对话
+            log_conversation(
+                session_id="cli_session",
+                user_input=query,
+                assistant_response=full_response,
+                tools_used=self._agent.get_tool_history(clear=True)  # 获取并清空历史
+            )
+            self._logger.info(f"助手响应完成，长度: {len(full_response)}")
 
         except Exception as err:
             print(f"\n 错误: {err}")
@@ -125,7 +133,7 @@ class CLI:
         elif cmd == "/clear":
             self._agent.clear_session()
             print("\n 对话历史已清除")
-            self._logger.info("用户清除对话历史")
+            self._logger.info("对话历史已清除")
         elif cmd == "/history":
             self._print_history()
         elif cmd == "/tools":
@@ -139,7 +147,7 @@ class CLI:
     async def run(self) -> None:
         """运行主循环."""
         self._print_banner()
-        self._logger.log_session_start()
+        self._logger.info("会话开始")
 
         while self._running:
             try:
@@ -156,10 +164,6 @@ class CLI:
                     # 处理查询
                     await self._process_query(user_input)
 
-                    # 显示工具调用历史
-                    tool_history = self._agent.get_tool_history()
-                    if tool_history:
-                        print(tool_history)
 
             except KeyboardInterrupt:
                 print("\n\n 再见！")
@@ -170,7 +174,7 @@ class CLI:
                 self._logger.info("输入结束（EOF）")
                 break
 
-        self._logger.log_session_end()
+        self._logger.info("会话结束")
 
 
 async def main() -> int:
@@ -180,8 +184,7 @@ async def main() -> int:
         退出码（0 表示成功，1 表示失败）
     """
     try:
-        # 加载并验证配置
-        settings = get_settings()
+        # 验证配置
         settings.validate()
 
         # 显示配置（调试用）
